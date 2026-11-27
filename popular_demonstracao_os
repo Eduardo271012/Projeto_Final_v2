@@ -1,0 +1,669 @@
+-- ============================================================================
+-- SCRIPT DE CARGA DE DEMONSTRAÇÃO — QUARKS SOLUÇÕES (MYSQL WORKBENCH)
+-- ============================================================================
+-- INSTRUÇÕES:
+-- 1. Faça backup do banco de desenvolvimento antes de executar.
+-- 2. No painel lateral do Workbench, dê duplo clique no schema de
+--    desenvolvimento (ex: quarks_solucoes) para deixá-lo ativo.
+-- 3. Cadastre previamente pelo sistema ao menos 1 admin, 1 técnico e 1 usuário.
+-- 4. Cadastre também usuários ativos em Atendimento, Produção e Almoxarifado.
+-- 5. Execute este script uma vez. A procedure fica no banco para permitir
+--    nova execução idempotente; para repetir depois, execute apenas:
+--    CALL sp_carga_demo_quarks_demo_20261127();
+--    Não apague uma procedure preexistente com esse nome.
+-- ============================================================================
+
+SET NAMES utf8mb4;
+
+DELIMITER $$
+
+CREATE PROCEDURE sp_carga_demo_quarks_demo_20261127()
+BEGIN
+    DECLARE v_db_atual VARCHAR(255);
+    DECLARE v_host VARCHAR(255);
+    DECLARE v_ano_atual INT DEFAULT YEAR(CURDATE());
+    DECLARE v_prefixo VARCHAR(20);
+
+    DECLARE v_admins INT DEFAULT 0;
+    DECLARE v_tecnicos INT DEFAULT 0;
+    DECLARE v_usuarios INT DEFAULT 0;
+    DECLARE v_os_demo_excluidas INT DEFAULT 0;
+
+    DECLARE v_admin_id INT;
+    DECLARE v_tec_manut_id INT;
+    DECLARE v_tec_prod_id INT;
+    DECLARE v_func_atend_id INT;
+    DECLARE v_func_prod_id INT;
+    DECLARE v_func_almox_id INT;
+
+    DECLARE v_admin_nome VARCHAR(50);
+    DECLARE v_tec_manut_nome VARCHAR(50);
+    DECLARE v_tec_prod_nome VARCHAR(50);
+    DECLARE v_func_atend_nome VARCHAR(50);
+    DECLARE v_func_prod_nome VARCHAR(50);
+    DECLARE v_func_almox_nome VARCHAR(50);
+
+    DECLARE v_setor_atend_id INT;
+    DECLARE v_setor_manut_id INT;
+    DECLARE v_setor_prod_id INT;
+    DECLARE v_setor_almox_id INT;
+    DECLARE v_setor_admin_id INT;
+
+    DECLARE v_max_existente INT DEFAULT 0;
+    DECLARE v_seq_base INT DEFAULT 0;
+
+    DECLARE v_os_id INT;
+    DECLARE v_ident VARCHAR(30);
+    DECLARE v_desc VARCHAR(500);
+    DECLARE v_data_sol DATE;
+    DECLARE v_data_exec DATE;
+    DECLARE v_agendada DATETIME;
+    DECLARE v_prev_retomada DATE;
+
+    DECLARE v_eq_id INT;
+    DECLARE v_eq_nome VARCHAR(50);
+    DECLARE v_eq_qtd INT;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    -- ========================================================================
+    -- 1. TRAVAS DE SEGURANÇA (AMBIENTE LOCAL E BANCO DE DESENVOLVIMENTO)
+    -- ========================================================================
+    SET v_db_atual = DATABASE();
+    IF v_db_atual IS NULL OR v_db_atual = '' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'ABORTADO: Selecione o banco de desenvolvimento no Workbench antes de executar.';
+    END IF;
+
+    IF LOWER(v_db_atual) <> 'quarks_solucoes' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'ABORTADO: Este script so pode ser executado no schema quarks_solucoes.';
+    END IF;
+
+    IF LOWER(v_db_atual) REGEXP '(^|_|-)(prod|producao|production)(_|-|$)' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'ABORTADO: O banco selecionado aparenta ser de producao. Use apenas banco de desenvolvimento.';
+    END IF;
+
+    SET v_host = SUBSTRING_INDEX(USER(), '@', -1);
+    IF v_host NOT IN ('localhost', '127.0.0.1', '::1') THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'ABORTADO: Este script so pode ser executado em conexao local (localhost).';
+    END IF;
+
+    -- ========================================================================
+    -- 2. VALIDAÇÃO DE PRÉ-REQUISITOS (USUÁRIOS ATIVOS CADASTRADOS)
+    -- ========================================================================
+    SELECT
+        COUNT(CASE WHEN papel = 'admin'   AND ativo = 1 THEN 1 END),
+        COUNT(CASE WHEN papel = 'tecnico' AND ativo = 1 THEN 1 END),
+        COUNT(CASE WHEN papel = 'usuario' AND ativo = 1 THEN 1 END)
+    INTO v_admins, v_tecnicos, v_usuarios
+    FROM usuarios;
+
+    IF v_admins < 1 OR v_tecnicos < 1 OR v_usuarios < 1 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'ABORTADO: Cadastre ao menos 1 admin, 1 tecnico e 1 usuario ativos antes de executar.';
+    END IF;
+
+    SET v_prefixo = CONCAT('[DEMO-', v_ano_atual, ']');
+
+    SELECT COUNT(*) INTO v_os_demo_excluidas
+    FROM ordens_servico
+    WHERE descricao LIKE CONCAT(v_prefixo, '%')
+      AND status_delete = 0;
+
+    IF v_os_demo_excluidas > 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'ABORTADO: Existem OS de demonstracao excluidas logicamente neste ano. Restaure-as antes de executar novamente.';
+    END IF;
+
+    START TRANSACTION;
+
+    -- ========================================================================
+    -- 3. SETORES ATIVOS (Ignora registros excluídos com status_delete = 0)
+    -- ========================================================================
+    INSERT INTO setores (nome, descricao, status_delete)
+    SELECT 'Atendimento', 'Triagem de chamados internos, suporte operacional e recepção de demandas.', 1
+    WHERE NOT EXISTS (SELECT 1 FROM setores WHERE nome = 'Atendimento' AND status_delete = 1);
+
+    INSERT INTO setores (nome, descricao, status_delete)
+    SELECT 'Manutenção', 'Manutenção preventiva, preditiva e corretiva de máquinas e instalações.', 1
+    WHERE NOT EXISTS (SELECT 1 FROM setores WHERE nome = 'Manutenção' AND status_delete = 1);
+
+    INSERT INTO setores (nome, descricao, status_delete)
+    SELECT 'Produção', 'Linha de montagem, usinagem e operação industrial.', 1
+    WHERE NOT EXISTS (SELECT 1 FROM setores WHERE nome = 'Produção' AND status_delete = 1);
+
+    INSERT INTO setores (nome, descricao, status_delete)
+    SELECT 'Almoxarifado', 'Controle de estoque técnico, peças de reposição e insumos.', 1
+    WHERE NOT EXISTS (SELECT 1 FROM setores WHERE nome = 'Almoxarifado' AND status_delete = 1);
+
+    INSERT INTO setores (nome, descricao, status_delete)
+    SELECT 'Administrativo', 'Gestão operacional, compras e apoio administrativo.', 1
+    WHERE NOT EXISTS (SELECT 1 FROM setores WHERE nome = 'Administrativo' AND status_delete = 1);
+
+    SET v_setor_atend_id = (SELECT id FROM setores WHERE nome = 'Atendimento'    AND status_delete = 1 ORDER BY id ASC LIMIT 1);
+    SET v_setor_manut_id = (SELECT id FROM setores WHERE nome = 'Manutenção'     AND status_delete = 1 ORDER BY id ASC LIMIT 1);
+    SET v_setor_prod_id  = (SELECT id FROM setores WHERE nome = 'Produção'       AND status_delete = 1 ORDER BY id ASC LIMIT 1);
+    SET v_setor_almox_id = (SELECT id FROM setores WHERE nome = 'Almoxarifado'   AND status_delete = 1 ORDER BY id ASC LIMIT 1);
+    SET v_setor_admin_id = (SELECT id FROM setores WHERE nome = 'Administrativo' AND status_delete = 1 ORDER BY id ASC LIMIT 1);
+
+    -- ========================================================================
+    -- 4. EQUIPAMENTOS E INSUMOS DE DEMONSTRAÇÃO (Idempotente)
+    -- ========================================================================
+    INSERT INTO equipamentos (nome, modelo, quantidade, custo_equipamento, status_delete)
+    SELECT CONCAT(v_prefixo, ' Torno CNC'), 'TC-400', 3, 45000.00, 1
+    WHERE NOT EXISTS (SELECT 1 FROM equipamentos WHERE nome = CONCAT(v_prefixo, ' Torno CNC') AND modelo = 'TC-400' AND status_delete = 1);
+
+    INSERT INTO equipamentos (nome, modelo, quantidade, custo_equipamento, status_delete)
+    SELECT CONCAT(v_prefixo, ' Prensa Hidráulica'), 'PH-250', 2, 28900.00, 1
+    WHERE NOT EXISTS (SELECT 1 FROM equipamentos WHERE nome = CONCAT(v_prefixo, ' Prensa Hidráulica') AND modelo = 'PH-250' AND status_delete = 1);
+
+    INSERT INTO equipamentos (nome, modelo, quantidade, custo_equipamento, status_delete)
+    SELECT CONCAT(v_prefixo, ' Compressor Parafuso'), 'CP-75', 4, 11200.00, 1
+    WHERE NOT EXISTS (SELECT 1 FROM equipamentos WHERE nome = CONCAT(v_prefixo, ' Compressor Parafuso') AND modelo = 'CP-75' AND status_delete = 1);
+
+    INSERT INTO equipamentos (nome, modelo, quantidade, custo_equipamento, status_delete)
+    SELECT CONCAT(v_prefixo, ' Esteira Transportadora'), 'ET-120', 5, 9800.00, 1
+    WHERE NOT EXISTS (SELECT 1 FROM equipamentos WHERE nome = CONCAT(v_prefixo, ' Esteira Transportadora') AND modelo = 'ET-120' AND status_delete = 1);
+
+    INSERT INTO equipamentos (nome, modelo, quantidade, custo_equipamento, status_delete)
+    SELECT CONCAT(v_prefixo, ' Quadro Elétrico Geral'), 'QEG-380V', 6, 4300.00, 1
+    WHERE NOT EXISTS (SELECT 1 FROM equipamentos WHERE nome = CONCAT(v_prefixo, ' Quadro Elétrico Geral') AND modelo = 'QEG-380V' AND status_delete = 1);
+
+    INSERT INTO equipamentos (nome, modelo, quantidade, custo_equipamento, status_delete)
+    SELECT CONCAT(v_prefixo, ' Central de Ar Comprimido'), 'CAC-90', 2, 15400.00, 1
+    WHERE NOT EXISTS (SELECT 1 FROM equipamentos WHERE nome = CONCAT(v_prefixo, ' Central de Ar Comprimido') AND modelo = 'CAC-90' AND status_delete = 1);
+
+    INSERT INTO equipamentos (nome, modelo, quantidade, custo_equipamento, status_delete)
+    SELECT CONCAT(v_prefixo, ' Rolamento Rígido Esferas'), '6205-2RS', 28, 42.50, 1
+    WHERE NOT EXISTS (SELECT 1 FROM equipamentos WHERE nome = CONCAT(v_prefixo, ' Rolamento Rígido Esferas') AND modelo = '6205-2RS' AND status_delete = 1);
+
+    INSERT INTO equipamentos (nome, modelo, quantidade, custo_equipamento, status_delete)
+    SELECT CONCAT(v_prefixo, ' Contator Tripolar 32A'), 'CT-32A', 16, 135.00, 1
+    WHERE NOT EXISTS (SELECT 1 FROM equipamentos WHERE nome = CONCAT(v_prefixo, ' Contator Tripolar 32A') AND modelo = 'CT-32A' AND status_delete = 1);
+
+    INSERT INTO equipamentos (nome, modelo, quantidade, custo_equipamento, status_delete)
+    SELECT CONCAT(v_prefixo, ' Sensor Indutivo M18'), 'SI-M18', 14, 189.90, 1
+    WHERE NOT EXISTS (SELECT 1 FROM equipamentos WHERE nome = CONCAT(v_prefixo, ' Sensor Indutivo M18') AND modelo = 'SI-M18' AND status_delete = 1);
+
+    INSERT INTO equipamentos (nome, modelo, quantidade, custo_equipamento, status_delete)
+    SELECT CONCAT(v_prefixo, ' Válvula Solenoide 24V'), 'VS-24VDC', 11, 260.00, 1
+    WHERE NOT EXISTS (SELECT 1 FROM equipamentos WHERE nome = CONCAT(v_prefixo, ' Válvula Solenoide 24V') AND modelo = 'VS-24VDC' AND status_delete = 1);
+
+    -- ========================================================================
+    -- 5. RECURSOS VINCULADOS AOS EQUIPAMENTOS DE DEMONSTRAÇÃO
+    -- ========================================================================
+    INSERT INTO recursos (equipamento_id, nome, descricao, status_delete)
+    SELECT e.id, CONCAT(v_prefixo, ' Fluido de Corte Sintético'), 'Fluido refrigerante para operações de usinagem no Torno CNC.', 1
+    FROM equipamentos e
+    WHERE e.nome = CONCAT(v_prefixo, ' Torno CNC') AND e.modelo = 'TC-400' AND e.status_delete = 1
+    AND NOT EXISTS (SELECT 1 FROM recursos r WHERE r.equipamento_id = e.id AND r.nome = CONCAT(v_prefixo, ' Fluido de Corte Sintético'))
+    LIMIT 1;
+    INSERT INTO recursos (equipamento_id, nome, descricao, status_delete)
+    SELECT e.id, CONCAT(v_prefixo, ' Kit Vedação Cilindro'), 'Conjunto de anéis raspadores e gaxetas para cilindro hidráulico.', 1
+    FROM equipamentos e
+    WHERE e.nome = CONCAT(v_prefixo, ' Prensa Hidráulica') AND e.modelo = 'PH-250' AND e.status_delete = 1
+    AND NOT EXISTS (SELECT 1 FROM recursos r WHERE r.equipamento_id = e.id AND r.nome = CONCAT(v_prefixo, ' Kit Vedação Cilindro'))
+    LIMIT 1;
+    INSERT INTO recursos (equipamento_id, nome, descricao, status_delete)
+    SELECT e.id, CONCAT(v_prefixo, ' Elemento Separador Ar/Óleo'), 'Elemento filtrante de reposição para compressor parafuso.', 1
+    FROM equipamentos e
+    WHERE e.nome = CONCAT(v_prefixo, ' Compressor Parafuso') AND e.modelo = 'CP-75' AND e.status_delete = 1
+    AND NOT EXISTS (SELECT 1 FROM recursos r WHERE r.equipamento_id = e.id AND r.nome = CONCAT(v_prefixo, ' Elemento Separador Ar/Óleo'))
+    LIMIT 1;
+    -- ========================================================================
+    -- 6. SELEÇÃO DE ATORES POR PERFIL E AFINIDADE DE SETOR
+    -- ========================================================================
+    SELECT id, nome INTO v_admin_id, v_admin_nome
+    FROM usuarios WHERE papel = 'admin' AND ativo = 1 ORDER BY id ASC LIMIT 1;
+    SET v_tec_manut_id = COALESCE(
+    (SELECT u.id FROM usuarios u JOIN setores s ON u.setor_id = s.id AND s.status_delete = 1
+    WHERE u.papel = 'tecnico' AND u.ativo = 1 AND LOWER(s.nome) LIKE '%manuten%' ORDER BY u.id ASC LIMIT 1),
+    (SELECT id FROM usuarios WHERE papel = 'tecnico' AND ativo = 1 ORDER BY id ASC LIMIT 1)
+    );
+    SET v_tec_manut_nome = (SELECT nome FROM usuarios WHERE id = v_tec_manut_id);
+    SET v_tec_prod_id = COALESCE(
+    (SELECT u.id FROM usuarios u JOIN setores s ON u.setor_id = s.id AND s.status_delete = 1
+    WHERE u.papel = 'tecnico' AND u.ativo = 1 AND LOWER(s.nome) LIKE '%produ%' ORDER BY u.id ASC LIMIT 1),
+    (SELECT id FROM usuarios WHERE papel = 'tecnico' AND ativo = 1 ORDER BY id DESC LIMIT 1),
+    v_tec_manut_id
+    );
+    SET v_tec_prod_nome = (SELECT nome FROM usuarios WHERE id = v_tec_prod_id);
+    SET v_func_atend_id = (
+    SELECT id FROM usuarios
+    WHERE papel = 'usuario' AND ativo = 1 AND setor_id = v_setor_atend_id
+    ORDER BY id ASC LIMIT 1
+    );
+    SET v_func_atend_nome = (SELECT nome FROM usuarios WHERE id = v_func_atend_id);
+    SET v_func_prod_id = (
+    SELECT id FROM usuarios
+    WHERE papel = 'usuario' AND ativo = 1 AND setor_id = v_setor_prod_id
+    ORDER BY id ASC LIMIT 1
+    );
+    SET v_func_prod_nome = (SELECT nome FROM usuarios WHERE id = v_func_prod_id);
+    SET v_func_almox_id = (
+    SELECT id FROM usuarios
+    WHERE papel = 'usuario' AND ativo = 1 AND setor_id = v_setor_almox_id
+    ORDER BY id ASC LIMIT 1
+    );
+    SET v_func_almox_nome = (SELECT nome FROM usuarios WHERE id = v_func_almox_id);
+
+    IF v_func_atend_id IS NULL OR v_func_prod_id IS NULL OR v_func_almox_id IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'ABORTADO: Cadastre usuarios ativos nos setores Atendimento, Producao e Almoxarifado para manter os cenarios coerentes.';
+    END IF;
+    -- ========================================================================
+    -- 7. SINCRONIZAÇÃO SEGURA DA SEQUÊNCIA ANUAL
+    -- ========================================================================
+    INSERT INTO sequencias_os_anuais (ano, ultimo_numero)
+    VALUES (v_ano_atual, 0)
+    ON DUPLICATE KEY UPDATE ultimo_numero = ultimo_numero;
+    SELECT COALESCE(
+    MAX(CAST(SUBSTRING_INDEX(identificacao, '-', -1) AS UNSIGNED)),
+    0
+    )
+    INTO v_max_existente
+    FROM ordens_servico
+    WHERE identificacao LIKE CONCAT('OS-', LPAD(MOD(v_ano_atual, 100), 2, '0'), '-%');
+    UPDATE sequencias_os_anuais
+    SET ultimo_numero = GREATEST(ultimo_numero, v_max_existente)
+    WHERE ano = v_ano_atual;
+    SELECT ultimo_numero INTO v_seq_base
+    FROM sequencias_os_anuais
+    WHERE ano = v_ano_atual
+    FOR UPDATE;
+    -- ========================================================================
+    -- 8. ORDENS DE SERVIÇO COM SETOR FIXO POR CENÁRIO E HISTÓRICO COMPLETO
+    -- ========================================================================
+    -- ------------------------------------------------------------------------
+    -- OS 1: ABERTA (Setor: Atendimento | Categoria: Elétrica)
+    -- ------------------------------------------------------------------------
+    SET v_desc = CONCAT(v_prefixo, ' Revisão elétrica no painel da recepção e triagem de atendimento.');
+    IF NOT EXISTS (SELECT 1 FROM ordens_servico WHERE descricao = v_desc) THEN
+    SET v_seq_base = v_seq_base + 1;
+    SET v_ident = CONCAT('OS-', LPAD(MOD(v_ano_atual, 100), 2, '0'), '-', LPAD(v_seq_base, 4, '0'));
+    SET v_data_sol = DATE_SUB(CURDATE(), INTERVAL 1 DAY);
+    INSERT INTO ordens_servico (
+    responsavel_id, tecnico_responsavel_id, setor_id, identificacao, categoria,
+    custo_total, descricao, status_os, data_solicitacao, prioridade, aceite_status, status_delete
+    ) VALUES (
+    v_func_atend_id, v_tec_manut_id, v_setor_atend_id, v_ident, 'Elétrica',
+    350, v_desc, 'Aberta', v_data_sol, 'Média', 'nao_solicitado', 1
+    );
+    SET v_os_id = LAST_INSERT_ID();
+    INSERT INTO ordens_servico_equipamentos (os_id, equipamento_id, quantidade)
+    SELECT v_os_id, id, 1 FROM equipamentos
+    WHERE nome = CONCAT(v_prefixo, ' Quadro Elétrico Geral') AND modelo = 'QEG-380V' AND status_delete = 1 LIMIT 1;
+    INSERT INTO historico_ordens_servico (ordem_servico_id, usuario_id, campo, valor_anterior, valor_novo, criado_em) VALUES
+    (v_os_id, v_func_atend_id, 'Número da OS', '-', v_ident, TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Funcionário responsável', '-', v_func_atend_nome, TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Técnico responsável', '-', v_tec_manut_nome, TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Setor', '-', 'Atendimento', TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Categoria', '-', 'Elétrica', TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Descrição', '-', v_desc, TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Status', '-', 'Aberta', TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Prioridade', '-', 'Média', TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Custo estimado', '-', 'R$ 350', TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Data da solicitação', '-', DATE_FORMAT(v_data_sol, '%d/%m/%Y'), TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Aceite do solicitante', '-', 'nao_solicitado', TIMESTAMP(v_data_sol, '09:15:00')),
+    (v_os_id, v_func_atend_id, 'Equipamentos', '-', CONCAT(v_prefixo, ' Quadro Elétrico Geral'), TIMESTAMP(v_data_sol, '09:15:00'));
+    INSERT INTO mensagens_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, mensagem, criado_em)
+    SELECT v_os_id, id, nome, papel,
+    'Solicitação aberta pelo balcão de atendimento; oscilação de energia nas tomadas.',
+    TIMESTAMP(v_data_sol, '09:20:00')
+    FROM usuarios WHERE id = v_func_atend_id;
+    END IF;
+    -- ------------------------------------------------------------------------
+    -- OS 2: EM ANDAMENTO (Setor: Produção | Categoria: Manutenção)
+    -- ------------------------------------------------------------------------
+    SET v_desc = CONCAT(v_prefixo, ' Diagnóstico de aquecimento e vibração no eixo principal do Torno CNC.');
+    IF NOT EXISTS (SELECT 1 FROM ordens_servico WHERE descricao = v_desc) THEN
+    SET v_seq_base = v_seq_base + 1;
+    SET v_ident = CONCAT('OS-', LPAD(MOD(v_ano_atual, 100), 2, '0'), '-', LPAD(v_seq_base, 4, '0'));
+    SET v_data_sol = DATE_SUB(CURDATE(), INTERVAL 3 DAY);
+    SET v_agendada = TIMESTAMP(DATE_ADD(CURDATE(), INTERVAL 1 DAY), '14:00:00');
+    INSERT INTO ordens_servico (
+    responsavel_id, tecnico_responsavel_id, setor_id, identificacao, categoria,
+    custo_total, descricao, status_os, data_solicitacao, agendada_para, prioridade, aceite_status, status_delete
+    ) VALUES (
+    v_func_prod_id, v_tec_prod_id, v_setor_prod_id, v_ident, 'Manutenção',
+    1850, v_desc, 'Em andamento', v_data_sol, v_agendada, 'Alta', 'nao_solicitado', 1
+    );
+    SET v_os_id = LAST_INSERT_ID();
+    INSERT INTO ordens_servico_equipamentos (os_id, equipamento_id, quantidade)
+    SELECT v_os_id, id, 1 FROM equipamentos
+    WHERE ((nome = CONCAT(v_prefixo, ' Torno CNC') AND modelo = 'TC-400')
+    OR (nome = CONCAT(v_prefixo, ' Rolamento Rígido Esferas') AND modelo = '6205-2RS'))
+    AND status_delete = 1;
+    INSERT INTO historico_ordens_servico (ordem_servico_id, usuario_id, campo, valor_anterior, valor_novo, criado_em) VALUES
+    (v_os_id, v_func_prod_id, 'Número da OS', '-', v_ident, TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Funcionário responsável', '-', v_func_prod_nome, TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Técnico responsável', '-', v_tec_prod_nome, TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Setor', '-', 'Produção', TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Categoria', '-', 'Manutenção', TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Descrição', '-', v_desc, TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Status', '-', 'Aberta', TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Prioridade', '-', 'Alta', TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Custo estimado', '-', 'R$ 1850', TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Data da solicitação', '-', DATE_FORMAT(v_data_sol, '%d/%m/%Y'), TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Aceite do solicitante', '-', 'nao_solicitado', TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_func_prod_id, 'Equipamentos', '-', CONCAT(v_prefixo, ' Rolamento Rígido Esferas, ', v_prefixo, ' Torno CNC'), TIMESTAMP(v_data_sol, '08:30:00')),
+    (v_os_id, v_tec_prod_id, 'Status', 'Aberta', 'Em andamento', TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 2 DAY), '10:00:00')),
+    (v_os_id, v_tec_prod_id, 'Agendamento', '-', DATE_FORMAT(v_agendada, '%d/%m/%Y %H:%i'), TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 2 DAY), '15:50:00'));
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'fluxo', 'Atendimento iniciado.',
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 2 DAY), '10:00:00')
+    FROM usuarios WHERE id = v_tec_prod_id;
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'atividade', 'Realizada medição térmica e análise de vibração no cabeçote.',
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 2 DAY), '15:40:00')
+    FROM usuarios WHERE id = v_tec_prod_id;
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'agendamento',
+    CONCAT('Agendamento atualizado para ', DATE_FORMAT(v_agendada, '%d/%m/%Y às %H:%i'), '.'),
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 2 DAY), '15:50:00')
+    FROM usuarios WHERE id = v_tec_prod_id;
+    INSERT INTO mensagens_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, mensagem, criado_em)
+    SELECT v_os_id, id, nome, papel, 'A máquina apresentou ruído intermitente no início do segundo turno.',
+    TIMESTAMP(v_data_sol, '08:35:00')
+    FROM usuarios WHERE id = v_func_prod_id;
+    INSERT INTO mensagens_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, mensagem, criado_em)
+    SELECT v_os_id, id, nome, papel, 'Já isolamos a causa no rolamento auxiliar. Faremos a troca na janela agendada.',
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 2 DAY), '16:05:00')
+    FROM usuarios WHERE id = v_tec_prod_id;
+    END IF;
+    -- ------------------------------------------------------------------------
+    -- OS 3: PAUSADA (Setor: Produção | Categoria: Hidráulica)
+    -- ------------------------------------------------------------------------
+    SET v_desc = CONCAT(v_prefixo, ' Vazamento de pressão na linha hidráulica da Prensa Hidráulica.');
+    IF NOT EXISTS (SELECT 1 FROM ordens_servico WHERE descricao = v_desc) THEN
+    SET v_seq_base = v_seq_base + 1;
+    SET v_ident = CONCAT('OS-', LPAD(MOD(v_ano_atual, 100), 2, '0'), '-', LPAD(v_seq_base, 4, '0'));
+    SET v_data_sol = DATE_SUB(CURDATE(), INTERVAL 5 DAY);
+    SET v_prev_retomada = DATE_ADD(CURDATE(), INTERVAL 2 DAY);
+    INSERT INTO ordens_servico (
+    responsavel_id, tecnico_responsavel_id, setor_id, identificacao, categoria,
+    custo_total, descricao, status_os, data_solicitacao, motivo_pausa, previsao_retomada, prioridade, aceite_status, status_delete
+    ) VALUES (
+    v_func_prod_id, v_tec_manut_id, v_setor_prod_id, v_ident, 'Hidráulica',
+    1420, v_desc, 'Pausada', v_data_sol,
+    'Aguardando chegada de uma válvula solenoide 24 V do fornecedor.',
+    v_prev_retomada, 'Alta', 'nao_solicitado', 1
+    );
+    SET v_os_id = LAST_INSERT_ID();
+    INSERT INTO ordens_servico_equipamentos (os_id, equipamento_id, quantidade)
+    SELECT v_os_id, id, 1 FROM equipamentos
+    WHERE ((nome = CONCAT(v_prefixo, ' Prensa Hidráulica') AND modelo = 'PH-250')
+    OR (nome = CONCAT(v_prefixo, ' Válvula Solenoide 24V') AND modelo = 'VS-24VDC'))
+    AND status_delete = 1;
+    INSERT INTO historico_ordens_servico (ordem_servico_id, usuario_id, campo, valor_anterior, valor_novo, criado_em) VALUES
+    (v_os_id, v_func_prod_id, 'Número da OS', '-', v_ident, TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Funcionário responsável', '-', v_func_prod_nome, TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Técnico responsável', '-', v_tec_manut_nome, TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Setor', '-', 'Produção', TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Categoria', '-', 'Hidráulica', TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Descrição', '-', v_desc, TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Status', '-', 'Aberta', TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Prioridade', '-', 'Alta', TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Custo estimado', '-', 'R$ 1420', TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Data da solicitação', '-', DATE_FORMAT(v_data_sol, '%d/%m/%Y'), TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Aceite do solicitante', '-', 'nao_solicitado', TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_func_prod_id, 'Equipamentos', '-', CONCAT(v_prefixo, ' Prensa Hidráulica, ', v_prefixo, ' Válvula Solenoide 24V'), TIMESTAMP(v_data_sol, '11:00:00')),
+    (v_os_id, v_tec_manut_id, 'Status', 'Aberta', 'Em andamento', TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 4 DAY), '09:10:00')),
+    (v_os_id, v_tec_manut_id, 'Status', 'Em andamento', 'Pausada', TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 4 DAY), '14:20:00')),
+    (v_os_id, v_tec_manut_id, 'Motivo da pausa', '-', 'Aguardando chegada de uma válvula solenoide 24 V do fornecedor.', TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 4 DAY), '14:20:00')),
+    (v_os_id, v_tec_manut_id, 'Previsão de retomada', '-', DATE_FORMAT(v_prev_retomada, '%d/%m/%Y'), TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 4 DAY), '14:20:00'));
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'fluxo', 'Atendimento iniciado.',
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 4 DAY), '09:10:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'fluxo',
+    CONCAT('Atendimento pausado: Aguardando chegada de uma válvula solenoide 24 V do fornecedor. Previsão de retomada: ', DATE_FORMAT(v_prev_retomada, '%d/%m/%Y'), '.'),
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 4 DAY), '14:20:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    INSERT INTO mensagens_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, mensagem, criado_em)
+    SELECT v_os_id, id, nome, papel, 'Sistema despressurizado com segurança. Retomaremos assim que a peça chegar.',
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 4 DAY), '14:25:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    END IF;
+    -- ------------------------------------------------------------------------
+    -- OS 4: AGUARDANDO ACEITE (Setor: Atendimento | Categoria: Manutenção)
+    -- ------------------------------------------------------------------------
+    SET v_desc = CONCAT(v_prefixo, ' Substituição de sensor indutivo e alinhamento da Esteira Transportadora.');
+    IF NOT EXISTS (SELECT 1 FROM ordens_servico WHERE descricao = v_desc) THEN
+    SET v_seq_base = v_seq_base + 1;
+    SET v_ident = CONCAT('OS-', LPAD(MOD(v_ano_atual, 100), 2, '0'), '-', LPAD(v_seq_base, 4, '0'));
+    SET v_data_sol = DATE_SUB(CURDATE(), INTERVAL 4 DAY);
+    SET v_data_exec = DATE_SUB(CURDATE(), INTERVAL 1 DAY);
+    INSERT INTO ordens_servico (
+    responsavel_id, tecnico_responsavel_id, setor_id, identificacao, categoria,
+    custo_total, descricao, status_os, data_solicitacao, data_execucao, relato_conclusao, prioridade, aceite_status, status_delete
+    ) VALUES (
+    v_func_atend_id, v_tec_manut_id, v_setor_atend_id, v_ident, 'Manutenção',
+    680, v_desc, 'Aguardando aceite', v_data_sol, v_data_exec,
+    'Sensor indutivo M18 substituído, chicote revisado e esteira calibrada em carga nominal.',
+    'Média', 'pendente', 1
+    );
+    SET v_os_id = LAST_INSERT_ID();
+    INSERT INTO ordens_servico_equipamentos (os_id, equipamento_id, quantidade)
+    SELECT v_os_id, id, 1 FROM equipamentos
+    WHERE ((nome = CONCAT(v_prefixo, ' Esteira Transportadora') AND modelo = 'ET-120')
+    OR (nome = CONCAT(v_prefixo, ' Sensor Indutivo M18') AND modelo = 'SI-M18'))
+    AND status_delete = 1;
+    INSERT INTO historico_ordens_servico (ordem_servico_id, usuario_id, campo, valor_anterior, valor_novo, criado_em) VALUES
+    (v_os_id, v_func_atend_id, 'Número da OS', '-', v_ident, TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Funcionário responsável', '-', v_func_atend_nome, TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Técnico responsável', '-', v_tec_manut_nome, TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Setor', '-', 'Atendimento', TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Categoria', '-', 'Manutenção', TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Descrição', '-', v_desc, TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Status', '-', 'Aberta', TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Prioridade', '-', 'Média', TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Custo estimado', '-', 'R$ 680', TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Data da solicitação', '-', DATE_FORMAT(v_data_sol, '%d/%m/%Y'), TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Aceite do solicitante', '-', 'nao_solicitado', TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_func_atend_id, 'Equipamentos', '-', CONCAT(v_prefixo, ' Esteira Transportadora, ', v_prefixo, ' Sensor Indutivo M18'), TIMESTAMP(v_data_sol, '10:00:00')),
+    (v_os_id, v_tec_manut_id, 'Status', 'Aberta', 'Em andamento', TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 2 DAY), '09:00:00'));
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'fluxo', 'Atendimento iniciado.',
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 2 DAY), '09:00:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    -- Validação estrita de saldo antes de baixar estoque e registrar consumo
+    SET v_eq_id = NULL;
+    SET v_eq_qtd = 0;
+    SELECT id, nome, COALESCE(quantidade, 0) INTO v_eq_id, v_eq_nome, v_eq_qtd
+    FROM equipamentos
+    WHERE nome = CONCAT(v_prefixo, ' Sensor Indutivo M18') AND modelo = 'SI-M18' AND status_delete = 1
+    LIMIT 1
+    FOR UPDATE;
+    IF v_eq_id IS NOT NULL AND v_eq_qtd >= 1 THEN
+    UPDATE equipamentos
+    SET quantidade = quantidade - 1
+    WHERE id = v_eq_id;
+    INSERT INTO materiais_consumidos_os (ordem_servico_id, equipamento_id, usuario_id, usuario_nome, material_nome, quantidade, criado_em)
+    SELECT v_os_id, v_eq_id, id, nome, v_eq_nome, 1,
+    TIMESTAMP(v_data_exec, '14:10:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'material',
+    CONCAT('Material consumido: ', v_eq_nome, ' - 1 unidade(s).'),
+    TIMESTAMP(v_data_exec, '14:10:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    ELSE
+    SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'ABORTADO: Estoque insuficiente de sensor indutivo para a OS de demonstracao.';
+    END IF;
+    INSERT INTO historico_ordens_servico (ordem_servico_id, usuario_id, campo, valor_anterior, valor_novo, criado_em) VALUES
+    (v_os_id, v_tec_manut_id, 'Status', 'Em andamento', 'Aguardando aceite', TIMESTAMP(v_data_exec, '16:30:00')),
+    (v_os_id, v_tec_manut_id, 'Data da execução', '-', DATE_FORMAT(v_data_exec, '%d/%m/%Y'), TIMESTAMP(v_data_exec, '16:30:00')),
+    (v_os_id, v_tec_manut_id, 'Relato de conclusão', '-', 'Sensor indutivo M18 substituído, chicote revisado e esteira calibrada em carga nominal.', TIMESTAMP(v_data_exec, '16:30:00')),
+    (v_os_id, v_tec_manut_id, 'Aceite do solicitante', 'nao_solicitado', 'pendente', TIMESTAMP(v_data_exec, '16:30:00'));
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'fluxo',
+    'Serviço enviado para aceite do solicitante: Sensor indutivo M18 substituído, chicote revisado e esteira calibrada em carga nominal.',
+    TIMESTAMP(v_data_exec, '16:30:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    INSERT INTO mensagens_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, mensagem, criado_em)
+    SELECT v_os_id, id, nome, papel,
+    'Serviço finalizado e testado. Por favor, valide o funcionamento e confirme o aceite.',
+    TIMESTAMP(v_data_exec, '16:35:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    END IF;
+    -- ------------------------------------------------------------------------
+    -- OS 5: CONCLUÍDA (Setor: Almoxarifado | Categoria: Elétrica)
+    -- ------------------------------------------------------------------------
+    SET v_desc = CONCAT(v_prefixo, ' Manutenção preventiva e troca de contator do Compressor Parafuso.');
+    IF NOT EXISTS (SELECT 1 FROM ordens_servico WHERE descricao = v_desc) THEN
+    SET v_seq_base = v_seq_base + 1;
+    SET v_ident = CONCAT('OS-', LPAD(MOD(v_ano_atual, 100), 2, '0'), '-', LPAD(v_seq_base, 4, '0'));
+    SET v_data_sol = DATE_SUB(CURDATE(), INTERVAL 8 DAY);
+    SET v_data_exec = DATE_SUB(CURDATE(), INTERVAL 6 DAY);
+    INSERT INTO ordens_servico (
+    responsavel_id, tecnico_responsavel_id, setor_id, identificacao, categoria,
+    custo_total, descricao, status_os, data_solicitacao, data_execucao, relato_conclusao,
+    aceite_status, observacao_aceite, aceite_em, prioridade, status_delete
+    ) VALUES (
+    v_func_almox_id, v_tec_manut_id, v_setor_almox_id, v_ident, 'Elétrica',
+    940, v_desc, 'Concluída', v_data_sol, v_data_exec,
+    'Contator tripolar 32A substituído, reaperto de bornes executado e testes de pressão aprovados.',
+    'aceito', 'Equipamento operando normalmente sem falhas de partida.',
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 5 DAY), '11:15:00'),
+    'Baixa', 1
+    );
+    SET v_os_id = LAST_INSERT_ID();
+    INSERT INTO ordens_servico_equipamentos (os_id, equipamento_id, quantidade)
+    SELECT v_os_id, id, 1 FROM equipamentos
+    WHERE ((nome = CONCAT(v_prefixo, ' Compressor Parafuso') AND modelo = 'CP-75')
+    OR (nome = CONCAT(v_prefixo, ' Contator Tripolar 32A') AND modelo = 'CT-32A'))
+    AND status_delete = 1;
+    INSERT INTO historico_ordens_servico (ordem_servico_id, usuario_id, campo, valor_anterior, valor_novo, criado_em) VALUES
+    (v_os_id, v_func_almox_id, 'Número da OS', '-', v_ident, TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Funcionário responsável', '-', v_func_almox_nome, TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Técnico responsável', '-', v_tec_manut_nome, TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Setor', '-', 'Almoxarifado', TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Categoria', '-', 'Elétrica', TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Descrição', '-', v_desc, TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Status', '-', 'Aberta', TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Prioridade', '-', 'Baixa', TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Custo estimado', '-', 'R$ 940', TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Data da solicitação', '-', DATE_FORMAT(v_data_sol, '%d/%m/%Y'), TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Aceite do solicitante', '-', 'nao_solicitado', TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_func_almox_id, 'Equipamentos', '-', CONCAT(v_prefixo, ' Compressor Parafuso, ', v_prefixo, ' Contator Tripolar 32A'), TIMESTAMP(v_data_sol, '09:00:00')),
+    (v_os_id, v_tec_manut_id, 'Status', 'Aberta', 'Em andamento', TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 7 DAY), '08:30:00'));
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'fluxo', 'Atendimento iniciado.',
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 7 DAY), '08:30:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    -- Validação estrita de saldo antes de baixar estoque e registrar consumo
+    SET v_eq_id = NULL;
+    SET v_eq_qtd = 0;
+    SELECT id, nome, COALESCE(quantidade, 0) INTO v_eq_id, v_eq_nome, v_eq_qtd
+    FROM equipamentos
+    WHERE nome = CONCAT(v_prefixo, ' Contator Tripolar 32A') AND modelo = 'CT-32A' AND status_delete = 1
+    LIMIT 1
+    FOR UPDATE;
+    IF v_eq_id IS NOT NULL AND v_eq_qtd >= 1 THEN
+    UPDATE equipamentos
+    SET quantidade = quantidade - 1
+    WHERE id = v_eq_id;
+    INSERT INTO materiais_consumidos_os (ordem_servico_id, equipamento_id, usuario_id, usuario_nome, material_nome, quantidade, criado_em)
+    SELECT v_os_id, v_eq_id, id, nome, v_eq_nome, 1,
+    TIMESTAMP(v_data_exec, '13:45:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'material',
+    CONCAT('Material consumido: ', v_eq_nome, ' - 1 unidade(s).'),
+    TIMESTAMP(v_data_exec, '13:45:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    ELSE
+    SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'ABORTADO: Estoque insuficiente de contator tripolar para a OS de demonstracao.';
+    END IF;
+    INSERT INTO historico_ordens_servico (ordem_servico_id, usuario_id, campo, valor_anterior, valor_novo, criado_em) VALUES
+    (v_os_id, v_tec_manut_id, 'Status', 'Em andamento', 'Aguardando aceite', TIMESTAMP(v_data_exec, '15:20:00')),
+    (v_os_id, v_tec_manut_id, 'Data da execução', '-', DATE_FORMAT(v_data_exec, '%d/%m/%Y'), TIMESTAMP(v_data_exec, '15:20:00')),
+    (v_os_id, v_tec_manut_id, 'Relato de conclusão', '-', 'Contator tripolar 32A substituído, reaperto de bornes executado e testes de pressão aprovados.', TIMESTAMP(v_data_exec, '15:20:00')),
+    (v_os_id, v_tec_manut_id, 'Aceite do solicitante', 'nao_solicitado', 'pendente', TIMESTAMP(v_data_exec, '15:20:00')),
+    (v_os_id, v_func_almox_id, 'Status', 'Aguardando aceite', 'Concluída', TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 5 DAY), '11:15:00')),
+    (v_os_id, v_func_almox_id, 'Aceite do solicitante', 'pendente', 'aceito', TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 5 DAY), '11:15:00')),
+    (v_os_id, v_func_almox_id, 'Observação do aceite', '-', 'Equipamento operando normalmente sem falhas de partida.', TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 5 DAY), '11:15:00'));
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'fluxo',
+    'Serviço enviado para aceite do solicitante: Contator tripolar 32A substituído, reaperto de bornes executado e testes de pressão aprovados.',
+    TIMESTAMP(v_data_exec, '15:20:00')
+    FROM usuarios WHERE id = v_tec_manut_id;
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'aceite',
+    'Solicitante aceitou a conclusão do serviço. Observação: Equipamento operando normalmente sem falhas de partida.',
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 5 DAY), '11:15:00')
+    FROM usuarios WHERE id = v_func_almox_id;
+    END IF;
+    -- ------------------------------------------------------------------------
+    -- OS 6: CANCELADA (Setor: Atendimento | Categoria: Limpeza)
+    -- ------------------------------------------------------------------------
+    SET v_desc = CONCAT(v_prefixo, ' Limpeza técnica e adequação de layout na Central de Ar Comprimido.');
+    IF NOT EXISTS (SELECT 1 FROM ordens_servico WHERE descricao = v_desc) THEN
+    SET v_seq_base = v_seq_base + 1;
+    SET v_ident = CONCAT('OS-', LPAD(MOD(v_ano_atual, 100), 2, '0'), '-', LPAD(v_seq_base, 4, '0'));
+    SET v_data_sol = DATE_SUB(CURDATE(), INTERVAL 7 DAY);
+    INSERT INTO ordens_servico (
+    responsavel_id, tecnico_responsavel_id, setor_id, identificacao, categoria,
+    custo_total, descricao, status_os, data_solicitacao, prioridade, aceite_status, status_delete
+    ) VALUES (
+    v_func_atend_id, v_tec_prod_id, v_setor_atend_id, v_ident, 'Limpeza',
+    0, v_desc, 'Cancelada', v_data_sol, 'Baixa', 'nao_solicitado', 1
+    );
+    SET v_os_id = LAST_INSERT_ID();
+    INSERT INTO ordens_servico_equipamentos (os_id, equipamento_id, quantidade)
+    SELECT v_os_id, id, 1 FROM equipamentos
+    WHERE nome = CONCAT(v_prefixo, ' Central de Ar Comprimido') AND modelo = 'CAC-90' AND status_delete = 1 LIMIT 1;
+    INSERT INTO historico_ordens_servico (ordem_servico_id, usuario_id, campo, valor_anterior, valor_novo, criado_em) VALUES
+    (v_os_id, v_func_atend_id, 'Número da OS', '-', v_ident, TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Funcionário responsável', '-', v_func_atend_nome, TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Técnico responsável', '-', v_tec_prod_nome, TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Setor', '-', 'Atendimento', TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Categoria', '-', 'Limpeza', TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Descrição', '-', v_desc, TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Status', '-', 'Aberta', TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Prioridade', '-', 'Baixa', TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Custo estimado', '-', 'R$ 0', TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Data da solicitação', '-', DATE_FORMAT(v_data_sol, '%d/%m/%Y'), TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Aceite do solicitante', '-', 'nao_solicitado', TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_func_atend_id, 'Equipamentos', '-', CONCAT(v_prefixo, ' Central de Ar Comprimido'), TIMESTAMP(v_data_sol, '10:20:00')),
+    (v_os_id, v_admin_id, 'Status', 'Aberta', 'Cancelada', TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 6 DAY), '17:00:00'));
+    INSERT INTO atividades_ordens_servico (ordem_servico_id, usuario_id, usuario_nome, usuario_papel, tipo, descricao, criado_em)
+    SELECT v_os_id, id, nome, papel, 'fluxo',
+    'OS cancelada pelo administrador. Demanda incorporada ao cronograma geral de parada anual.',
+    TIMESTAMP(DATE_SUB(CURDATE(), INTERVAL 6 DAY), '17:00:00')
+    FROM usuarios WHERE id = v_admin_id;
+    END IF;
+    -- Atualiza a sequência oficial para o próximo número gerado pela aplicação
+    UPDATE sequencias_os_anuais
+    SET ultimo_numero = v_seq_base
+    WHERE ano = v_ano_atual;
+    COMMIT;
+    -- Conferência final das OS criadas
+    SELECT
+    os.id,
+    os.identificacao,
+    s.nome AS setor,
+    os.categoria,
+    os.status_os,
+    os.prioridade,
+    os.aceite_status,
+    os.data_solicitacao,
+    os.descricao
+    FROM ordens_servico os
+    LEFT JOIN setores s ON s.id = os.setor_id
+    WHERE os.descricao LIKE CONCAT(v_prefixo, '%')
+    ORDER BY os.id ASC;
+    END$$
+    DELIMITER ;
+    CALL sp_carga_demo_quarks_demo_20261127();

@@ -10,6 +10,8 @@ Base = declarative_base()
 
 
 class Setor(Base):
+    # SETOR
+    # Agrupa usuários e funciona como vínculo organizacional da OS.
     __tablename__ = 'setores'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -19,6 +21,8 @@ class Setor(Base):
     usuarios = relationship('Usuario', back_populates='setor')
 
 class Equipamento(Base):
+    # EQUIPAMENTO
+    # Guarda nome, modelo e quantidade disponível para uso nas OS.
     __tablename__ = 'equipamentos'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -45,6 +49,8 @@ class Recurso(Base):
 
 
 class OrdemServico(Base):
+    # ORDEM DE SERVIÇO
+    # Registro principal: responsáveis, setor, estado, prioridade e dados do atendimento.
     __tablename__ = 'ordens_servico'
     __table_args__ = (
         UniqueConstraint('identificacao', name='uq_ordens_servico_identificacao'),
@@ -104,6 +110,8 @@ class OrdemServicoEquipamento(Base):
 
 
 class Usuario(Base, UserMixin):
+    # USUÁRIO
+    # Conta autenticada com perfil, setor, função e vínculo com ordens de serviço.
     __tablename__ = "usuarios"
     id = Column(Integer, primary_key=True, autoincrement=True)
     nome = Column(String(50), nullable=False)
@@ -152,6 +160,8 @@ class TentativaLogin(Base):
 
 
 class HistoricoOrdemServico(Base):
+    # HISTÓRICO DA OS
+    # Registra alterações internas: campo, valor anterior e valor novo.
     __tablename__ = "historico_ordens_servico"
     __table_args__ = (
         Index(
@@ -181,6 +191,8 @@ class HistoricoOrdemServico(Base):
 
 
 class MensagemOrdemServico(Base):
+    # MENSAGEM DA OS
+    # Conversa vinculada à OS; cada registro guarda autor, perfil e data.
     __tablename__ = "mensagens_ordens_servico"
     __table_args__ = (
         Index(
@@ -211,6 +223,8 @@ class MensagemOrdemServico(Base):
 
 
 class AtividadeOrdemServico(Base):
+    # ATIVIDADE DA OS
+    # Documenta ações realizadas durante a execução do atendimento.
     __tablename__ = "atividades_ordens_servico"
     __table_args__ = (
         Index("ix_atividade_os_ordem_data", "ordem_servico_id", "criado_em"),
@@ -237,6 +251,8 @@ class AtividadeOrdemServico(Base):
 
 
 class MaterialConsumidoOS(Base):
+    # MATERIAL CONSUMIDO
+    # Guarda o item e a quantidade vinculados à execução da OS.
     __tablename__ = "materiais_consumidos_os"
     __table_args__ = (
         Index("ix_material_consumido_os", "ordem_servico_id", "criado_em"),
@@ -267,6 +283,8 @@ class MaterialConsumidoOS(Base):
 
 
 class AnexoOrdemServico(Base):
+    # ANEXO DA OS
+    # Referencia evidências armazenadas e mantém nome, tipo e tamanho.
     __tablename__ = "anexos_ordens_servico"
     __table_args__ = (
         Index("ix_anexo_os_ordem_data", "ordem_servico_id", "criado_em"),
@@ -292,6 +310,8 @@ class AnexoOrdemServico(Base):
 
 
 class AuditoriaSistema(Base):
+    # AUDITORIA
+    # Registra ações relevantes realizadas por usuários ou pelo sistema.
     __tablename__ = "auditoria_sistema"
     __table_args__ = (
         Index("ix_auditoria_sistema_criado_em", "criado_em"),
@@ -317,6 +337,8 @@ class AuditoriaSistema(Base):
 
 
 class SolicitacaoRestauracaoOS(Base):
+    # RESTAURAÇÃO
+    # Guarda pedido, justificativa e decisão administrativa sobre uma OS excluída.
     __tablename__ = "solicitacoes_restauracao_os"
     __table_args__ = (
         Index("ix_solicitacao_restauracao_status_data", "status", "criado_em"),

@@ -4,6 +4,8 @@ from database import db_session, Usuario
 
 
 def criar_usuario():
+    # ADMINISTRADOR INICIAL
+    # Cria ou atualiza a conta administrativa por script, não pelo cadastro público.
     email_admin = "admin@empresa.com.br"
 
     admin = db_session.execute(

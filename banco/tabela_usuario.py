@@ -4,6 +4,8 @@ from database import Usuario, db_session
 
 
 def select_comuns(ativos=True):
+    # CONTAS COMUNS
+    # Consulta funcionários disponíveis para atribuição e manutenção.
     consulta = (
         select(Usuario)
         .where(Usuario.papel == "usuario")
@@ -44,4 +46,9 @@ def select_quantidade_comuns():
         Usuario.papel == "usuario",
         Usuario.ativo.is_(True),
     )
+    return db_session.execute(consulta).scalar_one()
+
+
+def select_quantidade_total():
+    consulta = select(func.count(Usuario.id)).where(Usuario.papel != "admin")
     return db_session.execute(consulta).scalar_one()

@@ -54,6 +54,8 @@ def validar_vinculos(
     ordem_atual=None,
     permitir_sem_equipamentos=False,
 ):
+    # VALIDAÇÃO DA ABERTURA
+    # Confere categoria, setor, equipamentos e vínculo da OS.
     if categoria not in CATEGORIAS_OS:
         flash("Selecione uma categoria válida para a ordem de serviço", "error")
         return None
@@ -136,11 +138,15 @@ def select_todas():
     return db_session.execute(ordens_sql).scalars().all()
 
 def gerar_identificacao(numero, ano=None):
+    # IDENTIFICADOR
+    # Monta o código legível da OS usando ano e sequência anual.
     ano = ano or datetime.now().year
     return f"OS-{ano % 100:02d}-{int(numero):04d}"
 
 
 def proximo_numero_os(ano):
+    # SEQUÊNCIA DA OS
+    # Incrementa o contador anual usado na identificação da ordem.
     db_session.execute(
         mysql_insert(SequenciaOSAnual)
         .values(ano=ano, ultimo_numero=0)
@@ -157,6 +163,8 @@ def proximo_numero_os(ano):
 
 
 def capturar_estado_historico(ordem, equipamentos_ids=None):
+    # ESTADO PARA HISTÓRICO
+    # Monta os valores legíveis usados ao comparar uma alteração da OS.
     if equipamentos_ids is None:
         equipamentos_ids = [
             associacao.equipamento_id
@@ -216,6 +224,8 @@ def registrar_historico(
     estado_novo,
     acao="Edição",
 ):
+    # HISTÓRICO DA OS
+    # Compara estados e grava somente os campos efetivamente alterados.
     ordem = db_session.get(OrdemServico, ordem_id)
     identificacao = ordem.identificacao if ordem else f"OS interna #{ordem_id}"
     alteracoes = []
@@ -259,6 +269,8 @@ def salvar(
     permitir_sem_equipamentos=False,
     usuario_id=None,
 ):
+    # PERSISTÊNCIA DA OS
+    # Valida dados, cria vínculos e registra o evento inicial da ordem.
     try:
         if not descricao or not descricao.strip():
             flash("Preencha a descrição da ordem de serviço", "error")

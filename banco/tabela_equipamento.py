@@ -29,6 +29,8 @@ def select_id(equipamento_id):
     return equipamento
 
 def validar_equipamento(nome, quantidade, modelo, custo_equipamento):
+    # VALIDAÇÃO DE EQUIPAMENTO
+    # Confere texto, quantidade, estoque e custo antes da persistência.
     if not nome:
         flash("Preencha o nome", "error")
         return True
@@ -68,6 +70,8 @@ def validar_equipamento(nome, quantidade, modelo, custo_equipamento):
 
 # CORREÇÃO: Trocado 'numero_serie' por 'custo_equipamento' para bater com o database.py
 def salvar(nome, modelo, quantidade, custo_equipamento, usuario_id=None):
+    # PERSISTÊNCIA DE EQUIPAMENTO
+    # Cria o ativo com estoque inicial e registra o evento.
     try:
         equipamento_novo = Equipamento(
             nome=nome,

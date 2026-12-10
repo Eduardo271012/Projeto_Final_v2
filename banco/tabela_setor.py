@@ -30,6 +30,8 @@ def select_id(setor_id):
     return setor
 
 def validar_setor(nome, descricao):
+    # VALIDAÇÃO DE SETOR
+    # Confere preenchimento e limites antes de cadastrar ou editar.
     if not nome:
         flash("Preencha o nome do setor", "error")
         return True
@@ -47,6 +49,8 @@ def validar_setor(nome, descricao):
     return False
 
 def salvar(nome, descricao, usuario_id=None):
+    # PERSISTÊNCIA DE SETOR
+    # Cria o setor ativo e registra a operação na auditoria.
     try:
         setor = Setor(nome=nome, descricao=descricao)
         db_session.add(setor)

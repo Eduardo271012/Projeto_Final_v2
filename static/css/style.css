@@ -1,5 +1,7 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter+Tight:ital,wght@0,100..900;1,100..900&family=Roboto:ital,wght@0,100..900;1,100..900&display=swap');
 
+/* INTERFACE: estilos compartilhados das telas, menus e formulários. */
+
 /* 1. RESET E ESTILOS GERAIS */
 
 * {
@@ -790,6 +792,13 @@ body.tela-listas .container-perfil.fluxo-os {
     max-width: 1200px !important;
 }
 
+body.tela-listas .container-perfil.atalho-conversa-os {
+    max-width: min(1200px, 96%) !important;
+    width: min(1200px, 96%) !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+}
+
 .fluxo-os > p {
     margin-bottom: 14px;
     color: #475569;
@@ -1006,8 +1015,10 @@ body.tela-listas .container-perfil.fluxo-os {
     align-items: center;
     justify-content: space-between;
     gap: 20px;
-    max-width: 900px !important;
-    padding: 18px 22px !important;
+    max-width: min(1200px, 96%) !important;
+    width: min(1200px, 96%) !important;
+    box-sizing: border-box;
+    padding: 20px 18px !important;
     overflow: hidden !important;
 }
 

@@ -65,6 +65,8 @@ login_manager.login_view = 'login'
 
 @login_manager.user_loader
 def load_user(user_id):
+    # SESSÃO
+    # Recupera o usuário ativo da sessão; contas inativas não são autenticadas.
     usuario = db_session.get(Usuario, int(user_id))
     if usuario and not usuario.ativo:
         return None
@@ -72,6 +74,8 @@ def load_user(user_id):
 
 
 def roles_required(*papeis_permitidos):
+    # AUTORIZAÇÃO
+    # Repete no servidor a validação de perfil usada pelas telas.
     def decorator(f):
         @wraps(f)
         @login_required
@@ -166,7 +170,9 @@ def registrar_desbloqueio_expirado(chaves, agora, email, endereco_ip):
     return True
 
 
-def registrar_falha_login(chaves, agora, email, endereco_ip):
+def registrar_falha_login(
+    chaves, agora, email, endereco_ip, usuario_inativo_id=None
+):
     db_session.execute(
         delete(TentativaLogin).where(
             TentativaLogin.inicio_janela < agora - timedelta(days=1)
@@ -225,6 +231,23 @@ def registrar_falha_login(chaves, agora, email, endereco_ip):
         )
 
     bloqueado = login_bloqueado(chaves, agora)
+    if usuario_inativo_id is not None:
+        db_session.add(
+            AuditoriaSistema(
+                usuario_id=None,
+                usuario_nome="Tentativa não autenticada",
+                usuario_papel="sistema",
+                area="autenticacao",
+                acao="tentativa_login_inativo",
+                registro=mascarar_email(email),
+                registro_id=usuario_inativo_id,
+                campo="Tentativa de login",
+                valor_anterior="-",
+                valor_novo=(
+                    f"Conta inativa. Origem: {endereco_ip or 'desconhecida'}."
+                ),
+            )
+        )
     if bloqueado:
         db_session.add(
             AuditoriaSistema(
@@ -262,6 +285,8 @@ def index():
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
+    # LOGIN
+    # Confere credenciais, controla tentativas e abre a sessão autenticada.
     if request.method == "POST":
         email = request.form.get("email", "").strip()
         senha = request.form.get("senha", "").strip()
@@ -279,10 +304,13 @@ def login():
             usuario_resultado = db_session.execute(
                 select(Usuario).where(Usuario.email == email)
             ).scalar_one_or_none()
+            senha_confere = bool(
+                usuario_resultado and usuario_resultado.check_password(senha)
+            )
             if (
                 usuario_resultado
                 and usuario_resultado.ativo
-                and usuario_resultado.check_password(senha)
+                and senha_confere
             ):
                 chave_email = chaves[0][0]
                 db_session.execute(
@@ -294,7 +322,15 @@ def login():
                 return redirect(url_for("index"))
 
             bloqueado = registrar_falha_login(
-                chaves, agora, email, request.remote_addr
+                chaves,
+                agora,
+                email,
+                request.remote_addr,
+                usuario_inativo_id=(
+                    usuario_resultado.id
+                    if usuario_resultado and not usuario_resultado.ativo
+                    else None
+                ),
             )
         except SQLAlchemyError:
             db_session.rollback()
@@ -304,6 +340,12 @@ def login():
 
         if bloqueado:
             flash(MENSAGEM_BLOQUEIO_LOGIN, "error")
+        elif usuario_resultado and not usuario_resultado.ativo and senha_confere:
+            flash(
+                "Sua conta está inativa. Entre em contato com o administrador "
+                "para solicitar a reativação.",
+                "error",
+            )
         else:
             flash("E-mail ou senha inválidos.", "error")
         return redirect(url_for("login"))
@@ -328,6 +370,8 @@ def logout():
 
 @app.route("/registro", methods=["GET", "POST"])
 def registro():
+    # CADASTRO DE CONTA
+    # Cria uma conta comum; setor, função e perfil técnico são definidos pelo administrador.
     if request.method == "POST":
         nome = request.form.get("nome", "").strip()
         cpf = "".join(filter(str.isdigit, request.form.get("cpf", "")))
@@ -598,6 +642,8 @@ def listar_ordens_servico_excluidos():
 
 
 def restringir_ordens_por_perfil(consulta):
+    # FILTRO POR PERFIL
+    # Admin vê todas; técnico vê suas OS; funcionário vê as OS atribuídas a ele.
     if current_user.papel == "admin":
         return consulta
     if current_user.papel == "tecnico":
@@ -681,6 +727,8 @@ def listar_ordens_servico(excluidos):
 @app.route('/servico/ordens/cadastro', methods=['GET', 'POST'])
 @roles_required("admin", "usuario")
 def cadastro_ordem_view():
+    # ABERTURA DA OS
+    # Recebe os dados, valida vínculos e cria a OS com o estado inicial.
     if request.method == "POST":
         funcionario = current_user.papel == "usuario"
         responsavel_id = (
@@ -736,6 +784,8 @@ def cadastro_ordem_view():
 @app.route('/servico/ordens/<int:ordem_id>')
 @login_required
 def detalhes_ordem_servico(ordem_id):
+    # DETALHES DA OS
+    # Reúne dados, histórico e permissões da tela para o usuário autenticado.
     consulta = restringir_ordens_por_perfil(
         select(OrdemServico)
         .where(
@@ -811,6 +861,8 @@ def detalhes_ordem_servico(ordem_id):
 
 
 def obter_os_ativa_autorizada(ordem_id):
+    # AUTORIZAÇÃO DA OS
+    # Localiza uma OS ativa que o perfil atual pode consultar.
     consulta = restringir_ordens_por_perfil(
         select(OrdemServico).where(
             OrdemServico.id == ordem_id,
@@ -821,6 +873,8 @@ def obter_os_ativa_autorizada(ordem_id):
 
 
 def usuario_pode_operar_os(ordem):
+    # OPERAÇÃO
+    # Confirma vínculo do usuário e estado permitido antes de executar uma ação.
     return current_user.papel == "admin" or (
         current_user.papel == "tecnico"
         and ordem.tecnico_responsavel_id == current_user.id
@@ -828,6 +882,8 @@ def usuario_pode_operar_os(ordem):
 
 
 def os_aceita_atualizacoes(ordem):
+    # ESTADOS EDITÁVEIS
+    # Bloqueia alterações em estados que não permitem atualização da OS.
     return ordem.status_os in {"Aberta", "Em andamento", "Pausada"}
 
 
@@ -847,6 +903,8 @@ def adicionar_atividade_os(ordem_id, tipo, descricao):
 @app.route('/servico/ordens/<int:ordem_id>/atividades', methods=['POST'])
 @login_required
 def registrar_atividade_ordem_servico(ordem_id):
+    # ATIVIDADE
+    # Salva uma descrição do trabalho realizado na OS.
     ordem = obter_os_ativa_autorizada(ordem_id)
     if (
         not ordem
@@ -875,6 +933,8 @@ def registrar_atividade_ordem_servico(ordem_id):
 @app.route('/servico/ordens/<int:ordem_id>/agendamento', methods=['POST'])
 @login_required
 def agendar_ordem_servico(ordem_id):
+    # AGENDAMENTO
+    # Define ou remove data e hora informativas na OS e registra a alteração.
     ordem = obter_os_ativa_autorizada(ordem_id)
     if (
         not ordem
@@ -918,6 +978,8 @@ def agendar_ordem_servico(ordem_id):
 @app.route('/servico/ordens/<int:ordem_id>/fluxo', methods=['POST'])
 @login_required
 def atualizar_fluxo_ordem_servico(ordem_id):
+    # PAUSA E RETOMADA
+    # Pausa exige motivo; a retomada volta a "Em andamento" e limpa os dados de pausa.
     ordem = obter_os_ativa_autorizada(ordem_id)
     if not ordem or not usuario_pode_operar_os(ordem):
         flash("Você não tem permissão para atualizar esta OS.", "error")
@@ -1002,6 +1064,8 @@ def atualizar_fluxo_ordem_servico(ordem_id):
 @app.route('/servico/ordens/<int:ordem_id>/aceite', methods=['POST'])
 @login_required
 def responder_aceite_ordem_servico(ordem_id):
+    # ACEITE OU CONTESTAÇÃO
+    # Apenas o responsável confirma; contestar exige justificativa e reabre a OS.
     ordem = obter_os_ativa_autorizada(ordem_id)
     if (
         not ordem
@@ -1060,6 +1124,8 @@ def responder_aceite_ordem_servico(ordem_id):
 @app.route('/servico/ordens/<int:ordem_id>/materiais', methods=['POST'])
 @login_required
 def registrar_material_consumido_os(ordem_id):
+    # CONSUMO DE MATERIAL
+    # Confirma o estoque, registra o consumo e atualiza a quantidade disponível.
     ordem = obter_os_ativa_autorizada(ordem_id)
     if (
         not ordem
@@ -1140,6 +1206,8 @@ def registrar_material_consumido_os(ordem_id):
 @app.route('/servico/ordens/<int:ordem_id>/anexos', methods=['POST'])
 @login_required
 def anexar_arquivo_ordem_servico(ordem_id):
+    # ANEXOS
+    # Valida tipo e tamanho do arquivo antes de armazenar a evidência na OS.
     ordem = obter_os_ativa_autorizada(ordem_id)
     if (
         not ordem
@@ -1230,6 +1298,8 @@ def anexar_arquivo_ordem_servico(ordem_id):
 @app.route('/servico/ordens/<int:ordem_id>/anexos/<int:anexo_id>')
 @login_required
 def baixar_anexo_ordem_servico(ordem_id, anexo_id):
+    # DOWNLOAD DE ANEXO
+    # Localiza o arquivo pelo vínculo com a OS e entrega o conteúdo original.
     ordem = obter_os_ativa_autorizada(ordem_id)
     if not ordem:
         flash("Ordem de serviço não encontrada.", "error")
@@ -1255,6 +1325,8 @@ def baixar_anexo_ordem_servico(ordem_id, anexo_id):
 @app.route('/servico/ordens/<int:ordem_id>/conversa')
 @login_required
 def conversa_ordem_servico(ordem_id):
+    # CONVERSA
+    # Lista mensagens pertencentes à OS para os perfis autorizados.
     consulta = restringir_ordens_por_perfil(
         select(OrdemServico).where(
             OrdemServico.id == ordem_id,
@@ -1284,6 +1356,8 @@ def conversa_ordem_servico(ordem_id):
 @app.route('/servico/ordens/<int:ordem_id>/mensagens', methods=['POST'])
 @login_required
 def enviar_mensagem_ordem_servico(ordem_id):
+    # ENVIO DE MENSAGEM
+    # Valida o texto e grava autor, perfil e vínculo com a OS.
     consulta = restringir_ordens_por_perfil(
         select(OrdemServico).where(
             OrdemServico.id == ordem_id,
@@ -1327,6 +1401,8 @@ def enviar_mensagem_ordem_servico(ordem_id):
 @app.route('/servico/ordens/excluir/<int:ordem_id>', methods=['POST'])
 @roles_required("admin")
 def excluir_ordem_servico(ordem_id):
+    # EXCLUSÃO LÓGICA
+    # Desativa a OS sem apagar seu histórico; somente administradores podem realizar.
     ordem_servico = tabela_ordens_servico.select_ordem_id(ordem_id)
     if not ordem_servico or not ordem_servico.status_delete:
         flash("Ordem de serviço não encontrada", "error")
@@ -1363,6 +1439,8 @@ def excluir_ordem_servico(ordem_id):
 @app.route('/servico/ordens/restaurar/<int:ordem_id>', methods=['POST'])
 @roles_required("admin")
 def restaurar_ordem_servico(ordem_id):
+    # RESTAURAÇÃO
+    # Reativa a OS excluída e resolve solicitações pendentes relacionadas.
     ordem_servico = tabela_ordens_servico.select_ordem_id(ordem_id)
     if not ordem_servico or ordem_servico.status_delete:
         flash("Ordem de serviço excluída não encontrada", "error")
@@ -1410,6 +1488,8 @@ def restaurar_ordem_servico(ordem_id):
 @app.route('/servico/ordens/<int:ordem_id>/solicitar-restauracao', methods=['POST'])
 @login_required
 def solicitar_restauracao_ordem_servico(ordem_id):
+    # PEDIDO DE RESTAURAÇÃO
+    # Usuário vinculado envia justificativa para análise do administrador.
     if current_user.papel not in {"usuario", "tecnico"}:
         flash("Somente funcionários e técnicos podem solicitar a restauração.", "error")
         return redirect(url_for("listar_ordens_servico_excluidos"))
@@ -1485,6 +1565,8 @@ def listar_solicitacoes_restauracao():
 )
 @roles_required("admin")
 def recusar_solicitacao_restauracao(solicitacao_id):
+    # DECISÃO DA RESTAURAÇÃO
+    # O administrador registra uma resposta e encerra o pedido como recusado.
     solicitacao = db_session.get(SolicitacaoRestauracaoOS, solicitacao_id)
     if not solicitacao or solicitacao.status != "pendente":
         flash("Solicitação pendente não encontrada.", "error")
@@ -1759,6 +1841,8 @@ def editar_ordem_servico(ordem_id):
 @app.route('/setor', methods=['GET'])
 @roles_required("admin")
 def setor():
+    # SETORES
+    # Lista os setores ativos usados pelos funcionários e pelas OS.
     termo = request.args.get("q", "").strip()[:100]
     lista_setores = consultar_setores(True, termo)
     return render_template('setor.html', setores=lista_setores, termo=termo)
@@ -1788,6 +1872,8 @@ def consultar_setores(ativos, termo):
 @app.route('/setor/cadastro', methods=['GET', 'POST'])
 @roles_required("admin")
 def cadastro_setor():
+    # CADASTRO DE SETOR
+    # Valida os dados e persiste o vínculo organizacional.
     if request.method == "POST":
         nome = request.form.get("nome", "").strip()
         descricao = request.form.get("descricao", "").strip()
@@ -1897,6 +1983,8 @@ def funcionarios():
 @app.route('/funcionarios/editar/<int:usuario_id>', methods=['GET', 'POST'])
 @roles_required("admin")
 def editar_funcionario(usuario_id):
+    # PERFIS DE USUÁRIO
+    # Admin atribui setor, função e transforma uma conta comum em técnico.
     usuario = db_session.get(Usuario, usuario_id)
     if not usuario or usuario.papel not in {"usuario", "tecnico"}:
         flash("Funcionário não encontrado", "error")
@@ -2029,6 +2117,8 @@ def ativar_funcionario(usuario_id):
 @app.route('/auditoria')
 @roles_required("admin")
 def auditoria_sistema():
+    # AUDITORIA
+    # Lista ações relevantes com filtros por área, usuário e período.
     areas = (
         ("ordens_servico", "Ordens de serviço"),
         ("equipamentos", "Equipamentos/estoque"),
@@ -2043,6 +2133,7 @@ def auditoria_sistema():
         ("restauracao", "Restauração"),
         ("ativacao", "Ativação"),
         ("inativacao", "Inativação"),
+        ("tentativa_login_inativo", "Tentativa de login (conta inativa)"),
         ("bloqueio_login", "Bloqueio de login"),
         ("desbloqueio_login", "Desbloqueio de login"),
     )
@@ -2136,6 +2227,8 @@ def limpar_auditoria():
 @app.route('/dashboard', methods=['GET', 'POST'])
 @login_required
 def dashboard():
+    # DASHBOARD
+    # Resume totais e estados visíveis conforme o perfil autenticado.
     ordens_visiveis = restringir_ordens_por_perfil(
         select(OrdemServico)
     ).subquery()
@@ -2144,7 +2237,7 @@ def dashboard():
     ).scalar_one()
     equipamentos = tabela_equipamento.select_quantidade_total()
     setores = tabela_setor.select_quantidade_total()
-    usuarios_comuns = tabela_usuario.select_quantidade_comuns()
+    usuarios = tabela_usuario.select_quantidade_total()
     ordens_status = db_session.execute(
         select(ordens_visiveis.c.status_os, func.count())
         .select_from(ordens_visiveis)
@@ -2157,7 +2250,7 @@ def dashboard():
         total_ordens_servico=ordens_servico,
         total_equipamentos=equipamentos,
         total_setores=setores,
-        total_usuarios=usuarios_comuns,
+        total_usuarios=usuarios,
         ordens_status=ordens_status,
     )
 
